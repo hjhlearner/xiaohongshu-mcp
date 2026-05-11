@@ -102,15 +102,14 @@ func (s *XiaohongshuService) DeleteCookies(ctx context.Context) error {
 
 // CheckLoginStatus 检查登录状态
 func (s *XiaohongshuService) CheckLoginStatus(ctx context.Context) (*LoginStatusResponse, error) {
-	b := newBrowser()
-	defer b.Close()
+	var isLoggedIn bool
+	var err error
 
-	page := b.NewPage()
-	defer page.Close()
-
-	loginAction := xiaohongshu.NewLogin(page)
-
-	isLoggedIn, err := loginAction.CheckLoginStatus(ctx)
+	err = doWithBrowser(func(page *rod.Page) error {
+		loginAction := xiaohongshu.NewLogin(page)
+		isLoggedIn, err = loginAction.CheckLoginStatus(ctx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -246,19 +245,13 @@ func (s *XiaohongshuService) processImages(images []string) ([]string, error) {
 
 // publishContent 执行内容发布
 func (s *XiaohongshuService) publishContent(ctx context.Context, content xiaohongshu.PublishImageContent) error {
-	b := newBrowser()
-	defer b.Close()
-
-	page := b.NewPage()
-	defer page.Close()
-
-	action, err := xiaohongshu.NewPublishImageAction(page)
-	if err != nil {
-		return err
-	}
-
-	// 执行发布
-	return action.Publish(ctx, content)
+	return doWithBrowser(func(page *rod.Page) error {
+		action, err := xiaohongshu.NewPublishImageAction(page)
+		if err != nil {
+			return err
+		}
+		return action.Publish(ctx, content)
+	})
 }
 
 // PublishVideo 发布视频（本地文件）
@@ -329,35 +322,30 @@ func (s *XiaohongshuService) PublishVideo(ctx context.Context, req *PublishVideo
 
 // publishVideo 执行视频发布
 func (s *XiaohongshuService) publishVideo(ctx context.Context, content xiaohongshu.PublishVideoContent) error {
-	b := newBrowser()
-	defer b.Close()
-
-	page := b.NewPage()
-	defer page.Close()
-
-	action, err := xiaohongshu.NewPublishVideoAction(page)
-	if err != nil {
-		return err
-	}
-
-	return action.PublishVideo(ctx, content)
+	return doWithBrowser(func(page *rod.Page) error {
+		action, err := xiaohongshu.NewPublishVideoAction(page)
+		if err != nil {
+			return err
+		}
+		return action.PublishVideo(ctx, content)
+	})
 }
 
 // ListFeeds 获取Feeds列表
 func (s *XiaohongshuService) ListFeeds(ctx context.Context) (*FeedsListResponse, error) {
-	b := newBrowser()
-	defer b.Close()
+	var feeds []xiaohongshu.Feed
+	var err error
 
-	page := b.NewPage()
-	defer page.Close()
-
-	// 创建 Feeds 列表 action
-	action := xiaohongshu.NewFeedsListAction(page)
-
-	// 获取 Feeds 列表
-	feeds, err := action.GetFeedsList(ctx)
+	err = doWithBrowser(func(page *rod.Page) error {
+		action := xiaohongshu.NewFeedsListAction(page)
+		feeds, err = action.GetFeedsList(ctx)
+		if err != nil {
+			logrus.Errorf("获取 Feeds 列表失败: %v", err)
+			return err
+		}
+		return nil
+	})
 	if err != nil {
-		logrus.Errorf("获取 Feeds 列表失败: %v", err)
 		return nil, err
 	}
 
@@ -370,15 +358,14 @@ func (s *XiaohongshuService) ListFeeds(ctx context.Context) (*FeedsListResponse,
 }
 
 func (s *XiaohongshuService) SearchFeeds(ctx context.Context, keyword string, filters ...xiaohongshu.FilterOption) (*FeedsListResponse, error) {
-	b := newBrowser()
-	defer b.Close()
+	var feeds []xiaohongshu.Feed
+	var err error
 
-	page := b.NewPage()
-	defer page.Close()
-
-	action := xiaohongshu.NewSearchAction(page)
-
-	feeds, err := action.Search(ctx, keyword, filters...)
+	err = doWithBrowser(func(page *rod.Page) error {
+		action := xiaohongshu.NewSearchAction(page)
+		feeds, err = action.Search(ctx, keyword, filters...)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -564,6 +551,23 @@ func saveCookies(page *rod.Page) error {
 	return cookieLoader.SaveCookies(data)
 }
 
+// doWithBrowser 创建浏览器、执行操作、保存cookies、关闭浏览器的统一封装
+func doWithBrowser(fn func(page *rod.Page) error) error {
+	b := newBrowser()
+	defer b.Close()
+
+	page := b.NewPage()
+	defer page.Close()
+
+	err := fn(page)
+	if err == nil {
+		if saveErr := saveCookies(page); saveErr != nil {
+			logrus.Warnf("保存cookies失败: %v", saveErr)
+		}
+	}
+	return err
+}
+
 // withBrowserPage 执行需要浏览器页面的操作的通用函数
 func withBrowserPage(fn func(*rod.Page) error) error {
 	b := newBrowser()
@@ -572,7 +576,13 @@ func withBrowserPage(fn func(*rod.Page) error) error {
 	page := b.NewPage()
 	defer page.Close()
 
-	return fn(page)
+	err := fn(page)
+	if err == nil {
+		if saveErr := saveCookies(page); saveErr != nil {
+			logrus.Warnf("保存cookies失败: %v", saveErr)
+		}
+	}
+	return err
 }
 
 // GetMyProfile 获取当前登录用户的个人信息

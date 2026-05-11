@@ -51,21 +51,51 @@ func (s *AppServer) Start(port string) error {
 		}
 	}()
 
+	// 启动保活 goroutine
+	keepAliveCtx, keepAliveCancel := context.WithCancel(context.Background())
+	s.startKeepAlive(keepAliveCtx)
+
 	// 等待中断信号
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
+	// 停止保活 goroutine
+	keepAliveCancel()
+
 	logrus.Infof("正在关闭服务器...")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
 
-	if err := s.httpServer.Shutdown(ctx); err != nil {
+	if err := s.httpServer.Shutdown(shutdownCtx); err != nil {
 		logrus.Warnf("等待连接关闭超时，强制退出: %v", err)
 	} else {
 		logrus.Infof("服务器已优雅关闭")
 	}
 
 	return nil
+}
+
+// startKeepAlive 启动 Cookie 保活 goroutine，每 10 分钟检查一次登录状态
+func (s *AppServer) startKeepAlive(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				logrus.Info("保活 goroutine 已停止")
+				return
+			case <-ticker.C:
+				logrus.Debug("执行保活操作：检查登录状态")
+				if _, err := s.xiaohongshuService.CheckLoginStatus(ctx); err != nil {
+					logrus.Warnf("保活检查失败: %v", err)
+				} else {
+					logrus.Debug("保活操作完成")
+				}
+			}
+		}
+	}()
 }
